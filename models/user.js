@@ -32,7 +32,12 @@ const userSchema=mongoose.Schema({
         type:String,
         required:false,
         default:"https://avatar.iran.liara.run/public/boy?username=Ash"
-    }
+    },
+    googleId: {
+        type: String,
+        unique: true,
+        sparse: true
+    },
 })
 
 const User=mongoose.model("users",userSchema);
