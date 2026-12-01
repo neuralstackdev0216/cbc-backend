@@ -5,6 +5,7 @@ import {
   createUser,
   loginUser,
   sendOTP,
+  loginWithGoogle,
   resetPassword,
   getUser,
   getAllUsers,
@@ -27,7 +28,7 @@ const userRouter = express.Router();
 // Authentication
 userRouter.post("/", authLimiter, createUser);
 userRouter.post("/login", authLimiter, loginUser);
-
+userRouter.post("/google", authLimiter, loginWithGoogle);
 // Password recovery
 userRouter.post("/send-otp", otpLimiter, sendOTP);
 userRouter.post("/reset-password", authLimiter, resetPassword);

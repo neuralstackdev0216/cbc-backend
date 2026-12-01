@@ -2,12 +2,13 @@
 import User from "../models/user.js";
 import OTP from "../models/otp.js";
 import bcrypt from "bcrypt";
-import axios from "axios";
 import { randomInt, createHmac, timingSafeEqual } from "node:crypto";
 
 import { generateToken } from "../utils/generateToken.js";
 import { sendMail } from "../utils/mailer.js";
+import { OAuth2Client } from "google-auth-library";
 
+const googleClient = new OAuth2Client();
 const normalizeEmail = (email) =>
   String(email || "").trim().toLowerCase();
 
@@ -144,75 +145,104 @@ export async function loginUser(req, res) {
   }
 }
 
-export async function loginWithGoogle(req, res) {
-  try {
-    const accessToken = req.body.accessToken;
 
-    if (typeof accessToken !== "string" || !accessToken) {
+export async function loginWithGoogle(req, res) {
+
+  try {
+
+    const { credential } = req.body;
+
+    if (!credential || typeof credential !== "string") {
       return res.status(400).json({
-        message: "Google access token is required"
+        message: "Google credential is required"
       });
     }
 
-    const response = await axios.get(
-      "https://www.googleapis.com/oauth2/v3/userinfo",
-      {
-        headers: {
-          Authorization: `Bearer ${accessToken}`
-        },
-        timeout: 10000
-      }
-    );
+    if (!process.env.GOOGLE_CLIENT_ID) {
+      return res.status(503).json({
+        message: "Google login is not configured"
+      });
+    }
 
-    const profile = response.data;
+    // Verify Google ID token
+    const ticket = await googleClient.verifyIdToken({
+      idToken: credential,
+      audience: process.env.GOOGLE_CLIENT_ID
+    });
 
-    if (!profile.email || profile.email_verified !== true) {
+    const profile = ticket.getPayload();
+
+    if (!profile?.sub || !profile.email_verified || !profile.email) {
       return res.status(401).json({
-        message: "Google email is not verified"
+        message: "Invalid Google account"
       });
     }
 
     const email = normalizeEmail(profile.email);
-    let user = await User.findOne({ email });
+
+    // Find an existing linked Google account
+    let user = await User.findOne({
+      googleId: profile.sub
+    });
 
     if (!user) {
-      // A random unusable password prevents ordinary password login.
-      const randomPassword =
-        cryptoRandomPassword();
 
-      try {
-        user = await User.create({
-          email,
-          firstName: profile.given_name || "Google",
-          lastName: profile.family_name || "User",
-          password: await bcrypt.hash(randomPassword, 12),
-          role: "customer",
-          img: profile.picture || undefined
+      const existingUser = await User.findOne({ email });
+
+      if (existingUser) {
+        return res.status(409).json({
+          message: "Email already registered. Please sign in using your password."
         });
-      } catch (error) {
-        if (error.code !== 11000) throw error;
-        user = await User.findOne({ email });
       }
+
+      // Register a new Google customer
+      user = await User.create({
+        googleId: profile.sub,
+        email,
+        firstName: profile.given_name || "Google",
+        lastName: profile.family_name || "User",
+        password: await bcrypt.hash(
+          cryptoRandomPassword(),
+          12
+        ),
+        role: "customer",
+        img: profile.picture || undefined
+      });
+
     }
 
-    if (!user || user.isBlocked) {
+    // Only allow active customer accounts
+    if (user.isBlocked || user.role !== "customer") {
       return res.status(403).json({
         message: "Account unavailable or blocked"
       });
     }
 
+    // Generate application JWT
     return res.json({
       message: "Login successful",
       token: generateToken(user),
       role: user.role
     });
+
   } catch (error) {
-    console.error("Google authentication error:", error.message);
+
+    if (error.code === 11000) {
+      return res.status(409).json({
+        message: "Account already exists. Please try signing in again."
+      });
+    }
+
+    console.error("Google authentication failed");
+
     return res.status(401).json({
       message: "Google authentication failed"
     });
+
   }
+
 }
+
 
 function cryptoRandomPassword() {
   const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
