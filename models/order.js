@@ -101,6 +101,16 @@ const orderSchema = mongoose.Schema({
     type: String,
     default: "Cash on Delivery"
   },
+  paymentStatus: {
+    type: String,
+    enum: ["Unpaid", "Paid"],
+    default: "Unpaid"
+  },
+
+  paidAt: {
+    type: Date,
+    default: null
+  },
 
   rejectionReson: {
     type: String,
