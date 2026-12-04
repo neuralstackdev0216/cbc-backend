@@ -7,6 +7,10 @@ import Product from "../models/product.js";
 import Counter from "../models/counter.js";
 import User from "../models/user.js";
 import { isAdmin } from "./userController.js";
+import {
+  sendOrderConfirmation,
+  sendInvoiceEmail
+} from "../utils/orderEmail.js";
 
 // ======================================
 // CHECKOUT RECOVERY HELPER
@@ -319,13 +323,45 @@ export async function createOrder(req, res) {
       wasExistingOrder = false;
     });
 
-    // 11. Respond after transaction commits
-    return res.status(wasExistingOrder ? 200 : 201).json({
-      message: wasExistingOrder
-        ? "Existing order returned successfully"
-        : "Order Created Successfully",
-      order: createdOrder
-    });
+    
+  // 11. Send confirmation email for newly created orders
+  if (!wasExistingOrder) {
+
+    try {
+
+      const emailSent = await sendOrderConfirmation(createdOrder);
+
+      if (!emailSent) {
+
+        console.error(
+          "Confirmation email failed for order:",
+          createdOrder.orderId
+        );
+
+      }
+
+    } catch (emailError) {
+
+      console.error(
+        "Order confirmation email error:",
+        emailError.message
+      );
+
+    }
+
+  }
+
+  // 12. Respond after transaction commits
+  return res.status(wasExistingOrder ? 200 : 201).json({
+
+    message: wasExistingOrder
+      ? "Existing order returned successfully"
+      : "Order Created Successfully",
+
+    order: createdOrder
+
+  });
+
 
   } catch (error) {
     console.error("Order creation failed:", error);
@@ -477,6 +513,15 @@ export async function updateOrderStatus(req, res) {
         return;
       }
 
+      if (order.paymentStatus === "Paid") {
+        const error = new Error(
+          "The status of a paid order cannot be changed"
+        );
+
+        error.statusCode = 400;
+        throw error;
+      }
+
       if (order.status === "Cancelled") {
         const error = new Error(
           "A cancelled order cannot be reopened"
@@ -540,3 +585,107 @@ export async function updateOrderStatus(req, res) {
     }
   }
 }
+
+
+// ======================================
+// CONFIRM ORDER PAYMENT
+// ======================================
+
+export async function confirmPayment(req, res) {
+
+  if (!isAdmin(req)) {
+    return res.status(403).json({
+      message: "You are not authorized to confirm payments"
+    });
+  }
+
+  const orderId = req.params.orderId;
+
+  try {
+
+    // Atomically confirm payment for a delivered order
+    const order = await Order.findOneAndUpdate(
+      {
+        orderId,
+        status: "Delivered",
+        paymentMethod: "Cash on Delivery",
+        paymentStatus: { $ne: "Paid" }
+      },
+      {
+        $set: {
+          paymentStatus: "Paid",
+          paidAt: new Date()
+        }
+      },
+      {
+        new: true,
+        runValidators: true
+      }
+    );
+
+    if (!order) {
+
+      const existingOrder = await Order.findOne({
+        orderId
+      });
+
+      if (!existingOrder) {
+        return res.status(404).json({
+          message: "Order not found"
+        });
+      }
+
+      if (existingOrder.paymentStatus === "Paid") {
+        return res.status(200).json({
+          message: "Payment is already confirmed",
+          order: existingOrder,
+          invoiceEmailSent: null
+        });
+      }
+
+      return res.status(400).json({
+        message: "Only delivered Cash on Delivery orders can be confirmed"
+      });
+
+    }
+
+    // Send invoice after payment is saved
+    let invoiceEmailSent = false;
+
+    try {
+
+      invoiceEmailSent = await sendInvoiceEmail(order);
+
+    } catch (emailError) {
+
+      console.error(
+        "Invoice email failed:",
+        emailError.message
+      );
+
+    }
+
+    return res.status(200).json({
+      message: invoiceEmailSent
+        ? "Payment confirmed and invoice email sent"
+        : "Payment confirmed, but invoice email failed",
+
+      order,
+      invoiceEmailSent
+    });
+
+  } catch (error) {
+
+    console.error(
+      "Payment confirmation failed:",
+      error
+    );
+
+    return res.status(500).json({
+      message: "Failed to confirm payment"
+    });
+
+  }
+
+}
+

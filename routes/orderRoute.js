@@ -1,10 +1,27 @@
-import express from 'express'
-import { createOrder,getOrders, updateOrderStatus } from '../controllers/orderController.js'
 
-const orderRouter=express.Router()
+import express from "express";
 
-orderRouter.post("/",createOrder)
-orderRouter.get("/",getOrders)
-orderRouter.put("/:orderId/:status",updateOrderStatus) 
+import {
+    createOrder,
+    getOrders,
+    updateOrderStatus,
+    confirmPayment
+} from "../controllers/orderController.js";
 
-export default orderRouter
+const orderRouter = express.Router();
+
+orderRouter.post("/", createOrder);
+
+orderRouter.get("/", getOrders);
+
+orderRouter.put(
+    "/:orderId/payment",
+    confirmPayment
+);
+
+orderRouter.put(
+    "/:orderId/:status",
+    updateOrderStatus
+);
+
+export default orderRouter;
