@@ -9,6 +9,7 @@ import { sendMail } from "../utils/mailer.js";
 import { OAuth2Client } from "google-auth-library";
 
 const googleClient = new OAuth2Client();
+
 const normalizeEmail = (email) =>
   String(email || "").trim().toLowerCase();
 
@@ -18,26 +19,35 @@ const validEmail = (email) =>
 const validPassword = (password) =>
   typeof password === "string" &&
   password.length >= 8 &&
-  password.length <= 128;
+  Buffer.byteLength(password, "utf8") <= 72;
 
+
+// Generate OTP hash
 function otpHash(email, otp) {
   return createHmac("sha256", process.env.SECRET_KEY)
     .update(`${email}:${otp}`)
     .digest("hex");
 }
 
+
+// Return safe user information
 function publicUser(user) {
   return {
     email: user.email,
     firstName: user.firstName,
     lastName: user.lastName,
     role: user.role,
-    img: user.img
+    img: user.img,
+    isGoogleAccount: Boolean(user.googleId),
+    hasPassword: user.hasPassword ?? !user.googleId
   };
 }
 
+
+// Register user
 export async function createUser(req, res) {
   try {
+
     const {
       firstName,
       lastName,
@@ -54,7 +64,7 @@ export async function createUser(req, res) {
       !validPassword(password)
     ) {
       return res.status(400).json({
-        message: "Invalid registration details. Password must contain 8-128 characters."
+        message: "Invalid registration details. Password must contain at least 8 characters and must not exceed 72 UTF-8 bytes."
       });
     }
 
@@ -85,13 +95,16 @@ export async function createUser(req, res) {
       firstName: String(firstName).trim(),
       lastName: String(lastName).trim(),
       password: hashedPassword,
-      role
+      role,
+      hasPassword: true
     });
 
     return res.status(201).json({
       message: "User created successfully"
     });
+
   } catch (error) {
+
     if (error.code === 11000) {
       return res.status(409).json({
         message: "Email already registered"
@@ -99,14 +112,19 @@ export async function createUser(req, res) {
     }
 
     console.error("Registration error:", error.message);
+
     return res.status(500).json({
       message: "Registration failed"
     });
+
   }
 }
 
+
+// Login using email and password
 export async function loginUser(req, res) {
   try {
+
     const email = normalizeEmail(req.body.email);
     const password = req.body.password;
 
@@ -124,7 +142,17 @@ export async function loginUser(req, res) {
       });
     }
 
-    const matches = await bcrypt.compare(password, user.password);
+    // Prevent password login for Google-only accounts
+    if ((user.hasPassword ?? !user.googleId) === false) {
+      return res.status(401).json({
+        message: "Invalid credentials"
+      });
+    }
+
+    const matches = await bcrypt.compare(
+      password,
+      user.password
+    );
 
     if (!matches) {
       return res.status(401).json({
@@ -137,17 +165,21 @@ export async function loginUser(req, res) {
       token: generateToken(user),
       role: user.role
     });
+
   } catch (error) {
+
     console.error("Login error:", error.message);
+
     return res.status(500).json({
       message: "Login failed"
     });
+
   }
 }
 
 
+// Login or register using Google
 export async function loginWithGoogle(req, res) {
-
   try {
 
     const { credential } = req.body;
@@ -206,7 +238,8 @@ export async function loginWithGoogle(req, res) {
           12
         ),
         role: "customer",
-        img: profile.picture || undefined
+        img: profile.picture || undefined,
+        hasPassword: false
       });
 
     }
@@ -240,12 +273,15 @@ export async function loginWithGoogle(req, res) {
     });
 
   }
-
 }
 
 
+// Generate internal random password for Google accounts
 function cryptoRandomPassword() {
-  const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+  const chars =
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
   let result = "";
 
   for (let i = 0; i < 40; i++) {
@@ -253,10 +289,14 @@ function cryptoRandomPassword() {
   }
 
   return result;
+
 }
 
+
+// Send password reset OTP
 export async function sendOTP(req, res) {
   try {
+
     const email = normalizeEmail(req.body.email);
 
     if (!validEmail(email)) {
@@ -271,7 +311,9 @@ export async function sendOTP(req, res) {
     const user = await User.findOne({ email });
 
     if (!user || user.isBlocked) {
-      return res.json({ message: genericMessage });
+      return res.json({
+        message: genericMessage
+      });
     }
 
     const existing = await OTP.findOne({ email });
@@ -297,16 +339,20 @@ export async function sendOTP(req, res) {
           createdAt: new Date()
         }
       },
-      { upsert: true, new: true }
+      {
+        upsert: true,
+        new: true
+      }
     );
 
     const sent = await sendMail({
       to: email,
-      subject: "SkyRek password reset",
+      subject: "NovaMobiles password reset",
       text: `Your password reset code is ${code}. It expires in 10 minutes.`
     });
 
     if (!sent) {
+
       await OTP.deleteOne({
         email,
         otpHash: otpHash(email, code)
@@ -315,19 +361,29 @@ export async function sendOTP(req, res) {
       return res.status(503).json({
         message: "Unable to send reset email"
       });
+
     }
 
-    return res.json({ message: genericMessage });
+    return res.json({
+      message: genericMessage
+    });
+
   } catch (error) {
+
     console.error("OTP request error:", error.message);
+
     return res.status(500).json({
       message: "Unable to process password reset request"
     });
+
   }
 }
 
+
+// Reset password or set a password for a Google account
 export async function resetPassword(req, res) {
   try {
+
     const email = normalizeEmail(req.body.email);
     const code = String(req.body.otp || "");
     const password = req.body.password;
@@ -338,7 +394,7 @@ export async function resetPassword(req, res) {
       !validPassword(password)
     ) {
       return res.status(400).json({
-        message: "Invalid reset details"
+        message: "Invalid reset details. Password must contain at least 8 characters and must not exceed 72 UTF-8 bytes."
       });
     }
 
@@ -348,8 +404,14 @@ export async function resetPassword(req, res) {
         attempts: { $lt: 5 },
         expiresAt: { $gt: new Date() }
       },
-      { $inc: { attempts: 1 } },
-      { new: true }
+      {
+        $inc: {
+          attempts: 1
+        }
+      },
+      {
+        new: true
+      }
     );
 
     if (!record) {
@@ -358,8 +420,15 @@ export async function resetPassword(req, res) {
       });
     }
 
-    const supplied = Buffer.from(otpHash(email, code), "hex");
-    const expected = Buffer.from(record.otpHash, "hex");
+    const supplied = Buffer.from(
+      otpHash(email, code),
+      "hex"
+    );
+
+    const expected = Buffer.from(
+      record.otpHash,
+      "hex"
+    );
 
     if (
       supplied.length !== expected.length ||
@@ -370,7 +439,7 @@ export async function resetPassword(req, res) {
       });
     }
 
-    // Consume the OTP before changing the password.
+    // Consume the OTP before changing the password
     const consumed = await OTP.findOneAndDelete({
       _id: record._id,
       otpHash: record.otpHash,
@@ -383,11 +452,23 @@ export async function resetPassword(req, res) {
       });
     }
 
-    const hashedPassword = await bcrypt.hash(password, 12);
+    const hashedPassword = await bcrypt.hash(
+      password,
+      12
+    );
 
+    // Enable password login after successful OTP verification
     const updated = await User.updateOne(
-      { email, isBlocked: false },
-      { $set: { password: hashedPassword } }
+      {
+        email,
+        isBlocked: false
+      },
+      {
+        $set: {
+          password: hashedPassword,
+          hasPassword: true
+        }
+      }
     );
 
     if (updated.matchedCount !== 1) {
@@ -399,29 +480,64 @@ export async function resetPassword(req, res) {
     return res.json({
       message: "Password reset successfully"
     });
+
   } catch (error) {
+
     console.error("Password reset error:", error.message);
+
     return res.status(500).json({
       message: "Password reset failed"
     });
+
   }
 }
 
-export function getUser(req, res) {
+
+// Get authenticated user information
+export async function getUser(req, res) {
+
   if (!req.user) {
     return res.status(401).json({
       message: "Unauthorized"
     });
   }
 
-  return res.json(publicUser(req.user));
+  try {
+
+    const user = await User.findOne({
+      email: req.user.email,
+      isBlocked: false
+    });
+
+    if (!user) {
+      return res.status(404).json({
+        message: "Account unavailable"
+      });
+    }
+
+    return res.json(publicUser(user));
+
+  } catch (error) {
+
+    console.error("Get user error:", error.message);
+
+    return res.status(500).json({
+      message: "Failed to load user profile"
+    });
+
+  }
 }
 
+
+// Check administrator role
 export function isAdmin(req) {
   return req.user?.role === "admin";
 }
 
+
+// Get all users - Admin only
 export async function getAllUsers(req, res) {
+
   if (!isAdmin(req)) {
     return res.status(403).json({
       message: "Not authorized"
@@ -429,17 +545,26 @@ export async function getAllUsers(req, res) {
   }
 
   try {
+
     const users = await User.find().select("-password");
 
-    return res.json({ users });
+    return res.json({
+      users
+    });
+
   } catch (error) {
+
     return res.status(500).json({
       message: "Failed to fetch users"
     });
+
   }
 }
 
+
+// Block or unblock a customer - Admin only
 export async function changeUserBlockStatus(req, res) {
+
   if (!isAdmin(req)) {
     return res.status(403).json({
       message: "Not authorized"
@@ -453,7 +578,9 @@ export async function changeUserBlockStatus(req, res) {
   }
 
   try {
+
     const email = normalizeEmail(req.params.email);
+
     const user = await User.findOne({ email });
 
     if (!user) {
@@ -469,28 +596,40 @@ export async function changeUserBlockStatus(req, res) {
     }
 
     user.isBlocked = req.body.isBlocked;
+
     await user.save();
 
     return res.json({
-      message: user.isBlocked ? "User blocked" : "User unblocked"
+      message: user.isBlocked
+        ? "User blocked"
+        : "User unblocked"
     });
+
   } catch (error) {
+
     return res.status(500).json({
       message: "Failed to update user"
     });
+
   }
 }
 
 
+// Update authenticated user profile
 export async function updateProfile(req, res) {
   try {
+
     if (!req.user) {
       return res.status(401).json({
         message: "Please log in"
       });
     }
 
-    const { firstName, lastName, img } = req.body || {};
+    const {
+      firstName,
+      lastName,
+      img
+    } = req.body || {};
 
     // Validate first name and last name
     if (
@@ -514,6 +653,7 @@ export async function updateProfile(req, res) {
 
     // Optional profile image
     if (img !== undefined) {
+
       if (
         typeof img !== "string" ||
         img.length > 2048
@@ -526,7 +666,9 @@ export async function updateProfile(req, res) {
       const imageUrl = img.trim();
 
       if (imageUrl !== "") {
+
         try {
+
           const parsedUrl = new URL(imageUrl);
 
           if (
@@ -536,14 +678,19 @@ export async function updateProfile(req, res) {
           ) {
             throw new Error("Invalid image URL");
           }
+
         } catch {
+
           return res.status(400).json({
             message: "Profile image must be a valid HTTPS URL"
           });
+
         }
+
       }
 
       updates.img = imageUrl;
+
     }
 
     // Update only the authenticated user's account
@@ -573,18 +720,21 @@ export async function updateProfile(req, res) {
     });
 
   } catch (error) {
+
     console.error("Profile update error:", error.message);
 
     return res.status(500).json({
       message: "Failed to update profile"
     });
+
   }
 }
 
 
-
+// Change authenticated user's password
 export async function changePassword(req, res) {
   try {
+
     if (!req.user) {
       return res.status(401).json({
         message: "Please log in"
@@ -596,7 +746,7 @@ export async function changePassword(req, res) {
       newPassword
     } = req.body || {};
 
-    // Validate password fields
+    // Validate current password
     if (
       typeof currentPassword !== "string" ||
       !currentPassword ||
@@ -607,10 +757,8 @@ export async function changePassword(req, res) {
       });
     }
 
-    if (
-      !validPassword(newPassword) ||
-      Buffer.byteLength(newPassword, "utf8") > 72
-    ) {
+    // Validate new password
+    if (!validPassword(newPassword)) {
       return res.status(400).json({
         message: "New password must contain at least 8 characters and must not exceed 72 UTF-8 bytes"
       });
@@ -625,6 +773,13 @@ export async function changePassword(req, res) {
     if (!user) {
       return res.status(404).json({
         message: "Account unavailable"
+      });
+    }
+
+    // Google-only accounts must set a password using OTP first
+    if ((user.hasPassword ?? !user.googleId) === false) {
+      return res.status(400).json({
+        message: "Please set a password using email verification first"
       });
     }
 
@@ -688,11 +843,12 @@ export async function changePassword(req, res) {
     });
 
   } catch (error) {
+
     console.error("Change password error:", error.message);
 
     return res.status(500).json({
       message: "Failed to change password"
     });
+
   }
 }
-
