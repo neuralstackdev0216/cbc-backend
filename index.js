@@ -8,6 +8,7 @@ import helmet from "helmet";
 import productRouter from "./routes/productRouter.js";
 import userRouter from "./routes/userRoute.js";
 import orderRouter from "./routes/orderRoute.js";
+import reviewRouter from "./routes/reviewRoute.js";
 import { authenticate } from "./middleware/auth.js";
 
 const app = express();
@@ -106,7 +107,7 @@ app.use(authenticate);
 app.use("/api/products", productRouter);
 app.use("/api/users", userRouter);
 app.use("/api/orders", orderRouter);
-
+app.use("/api/reviews", reviewRouter);
 // ======================================
 // NOT FOUND HANDLER
 // ======================================
