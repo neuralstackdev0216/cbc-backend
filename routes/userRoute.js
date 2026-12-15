@@ -1,4 +1,3 @@
-
 import express from "express";
 
 import {
@@ -16,6 +15,7 @@ import {
 
 import {
   authLimiter,
+  loginLimiter,
   otpLimiter
 } from "../middleware/rateLimiter.js";
 
@@ -27,8 +27,9 @@ const userRouter = express.Router();
 
 // Authentication
 userRouter.post("/", authLimiter, createUser);
-userRouter.post("/login", authLimiter, loginUser);
-userRouter.post("/google", authLimiter, loginWithGoogle);
+userRouter.post("/login", loginLimiter, loginUser);
+userRouter.post("/google", loginLimiter, loginWithGoogle);
+
 // Password recovery
 userRouter.post("/send-otp", otpLimiter, sendOTP);
 userRouter.post("/reset-password", authLimiter, resetPassword);
